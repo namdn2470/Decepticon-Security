@@ -396,7 +396,7 @@ _OAUTH_METHOD_ENV: dict[AuthMethod, str] = {
 _KEY_PREFIX_HINTS: dict[AuthMethod, tuple[str, ...]] = {
     AuthMethod.ANTHROPIC_API: ("sk-ant-",),
     AuthMethod.OPENAI_API: ("sk-",),
-    AuthMethod.GOOGLE_API: ("AIza",),
+    AuthMethod.GOOGLE_API: ("AIza", "AQ.Ab", "AQ."),
     AuthMethod.XAI_API: ("xai-",),
     AuthMethod.GROQ_API: ("gsk_",),
     AuthMethod.OPENROUTER_API: ("sk-or-",),

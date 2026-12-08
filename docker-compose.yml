@@ -535,6 +535,18 @@ services:
     depends_on:
       langgraph:
         condition: service_healthy
+    # This service runs a client-side watcher (no HTTP server of its own), so
+    # the image's inherited HEALTHCHECK (curl localhost:2024/ok) can never
+    # succeed — it marks the container unhealthy and fails
+    # `docker compose up --wait`, which is what the launcher runs. Probe the
+    # real dependency instead: PID 1 alive plus the LangGraph server this
+    # watcher polls reachable.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; os.kill(1, 0); urllib.request.urlopen('http://langgraph:2024/ok', timeout=5)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - decepticon-net
     restart: unless-stopped

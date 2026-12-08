@@ -240,34 +240,43 @@ func IsPlaceholder(val string) bool {
 // universal prefix and would otherwise be rejected when the user pastes
 // the right key.
 var keyFormatRules = map[string]struct {
-	Prefix string
-	Hint   string
+	// Prefixes is the list of accepted key prefixes (comma-separated when
+	// more than one). A provider may ship several key shapes over its
+	// lifetime — Gemini alone moved from "AIza" to the "AQ.Ab"
+	// authorization keys — and rejecting a valid key because it uses the
+	// newer shape pushes the operator into a placeholder provider.
+	Prefixes string
+	Hint     string
 }{
-	"ANTHROPIC_API_KEY":  {Prefix: "sk-", Hint: "Anthropic keys start with 'sk-'"},
-	"OPENAI_API_KEY":     {Prefix: "sk-", Hint: "OpenAI keys start with 'sk-'"},
-	"GEMINI_API_KEY":     {Prefix: "AIza", Hint: "Gemini keys start with 'AIza'"},
-	"OPENROUTER_API_KEY": {Prefix: "sk-or-", Hint: "OpenRouter keys start with 'sk-or-'"},
-	"NVIDIA_API_KEY":     {Prefix: "nvapi-", Hint: "NVIDIA keys start with 'nvapi-'"},
-	"DEEPSEEK_API_KEY":   {Prefix: "sk-", Hint: "DeepSeek keys start with 'sk-'"},
-	"XAI_API_KEY":        {Prefix: "xai-", Hint: "xAI keys start with 'xai-'"},
-	"MINIMAX_API_KEY":    {Prefix: "", Hint: ""},
-	"MISTRAL_API_KEY":    {Prefix: "", Hint: ""},
-	"GROQ_API_KEY":       {Prefix: "gsk_", Hint: "Groq keys start with 'gsk_'"},
-	"TOGETHER_API_KEY":   {Prefix: "", Hint: ""},
-	"FIREWORKS_API_KEY":  {Prefix: "fw_", Hint: "Fireworks keys start with 'fw_'"},
-	"COHERE_API_KEY":     {Prefix: "", Hint: ""},
-	"MOONSHOT_API_KEY":   {Prefix: "sk-", Hint: "Moonshot keys start with 'sk-'"},
-	"KIMI_API_KEY":       {Prefix: "sk-kimi-", Hint: "Kimi for Coding keys start with 'sk-kimi-'"},
-	"ZAI_API_KEY":        {Prefix: "", Hint: ""},
-	"DASHSCOPE_API_KEY":  {Prefix: "sk-", Hint: "DashScope keys start with 'sk-'"},
+	"ANTHROPIC_API_KEY":  {Prefixes: "sk-", Hint: "Anthropic keys start with 'sk-'"},
+	"OPENAI_API_KEY":     {Prefixes: "sk-", Hint: "OpenAI keys start with 'sk-'"},
+	// Gemini ships two key shapes: legacy standard keys ("AIza…") and the
+	// authorization keys AI Studio issues since 2026-05-28 ("AQ.Ab…").
+	// Accept both — rejecting "AQ." keys made a valid Gemini credential look
+	// unconfigured and silently routed the agent to a placeholder provider.
+	"GEMINI_API_KEY":     {Prefixes: "AIza,AQ.Ab", Hint: "Gemini keys start with 'AIza' or 'AQ.Ab'"},
+	"OPENROUTER_API_KEY": {Prefixes: "sk-or-", Hint: "OpenRouter keys start with 'sk-or-'"},
+	"NVIDIA_API_KEY":     {Prefixes: "nvapi-", Hint: "NVIDIA keys start with 'nvapi-'"},
+	"DEEPSEEK_API_KEY":   {Prefixes: "sk-", Hint: "DeepSeek keys start with 'sk-'"},
+	"XAI_API_KEY":        {Prefixes: "xai-", Hint: "xAI keys start with 'xai-'"},
+	"MINIMAX_API_KEY":    {Prefixes: "", Hint: ""},
+	"MISTRAL_API_KEY":    {Prefixes: "", Hint: ""},
+	"GROQ_API_KEY":       {Prefixes: "gsk_", Hint: "Groq keys start with 'gsk_'"},
+	"TOGETHER_API_KEY":   {Prefixes: "", Hint: ""},
+	"FIREWORKS_API_KEY":  {Prefixes: "fw_", Hint: "Fireworks keys start with 'fw_'"},
+	"COHERE_API_KEY":     {Prefixes: "", Hint: ""},
+	"MOONSHOT_API_KEY":   {Prefixes: "sk-", Hint: "Moonshot keys start with 'sk-'"},
+	"KIMI_API_KEY":       {Prefixes: "sk-kimi-", Hint: "Kimi for Coding keys start with 'sk-kimi-'"},
+	"ZAI_API_KEY":        {Prefixes: "", Hint: ""},
+	"DASHSCOPE_API_KEY":  {Prefixes: "sk-", Hint: "DashScope keys start with 'sk-'"},
 	// GitHub fine-grained PATs start with github_pat_; classic PATs
 	// start with ghp_. Accept either by skipping the prefix check.
-	"GITHUB_TOKEN":                   {Prefix: "", Hint: ""},
-	"AWS_ACCESS_KEY_ID":              {Prefix: "AKIA", Hint: "AWS access key IDs start with 'AKIA'"},
-	"AZURE_API_KEY":                  {Prefix: "", Hint: ""},
-	"GOOGLE_APPLICATION_CREDENTIALS": {Prefix: "", Hint: "must be an absolute path to a service-account JSON file"},
+	"GITHUB_TOKEN":                   {Prefixes: "", Hint: ""},
+	"AWS_ACCESS_KEY_ID":              {Prefixes: "AKIA", Hint: "AWS access key IDs start with 'AKIA'"},
+	"AZURE_API_KEY":                  {Prefixes: "", Hint: ""},
+	"GOOGLE_APPLICATION_CREDENTIALS": {Prefixes: "", Hint: "must be an absolute path to a service-account JSON file"},
 
-	"CUSTOM_OPENAI_API_KEY": {Prefix: "", Hint: ""},
+	"CUSTOM_OPENAI_API_KEY": {Prefixes: "", Hint: ""},
 }
 
 // validateKeyFormat returns an empty string if the key looks valid, or a reason if not.
@@ -283,10 +292,20 @@ func validateKeyFormat(name, val string) string {
 		return "value is too short to be a valid API key"
 	}
 	if rule, ok := keyFormatRules[name]; ok {
-		// Empty Prefix → provider has no fixed prefix, length floor is the
+		// Empty Prefixes → provider has no fixed prefix, length floor is the
 		// only signal. Skip the prefix check rather than rejecting valid keys.
-		if rule.Prefix != "" && !strings.HasPrefix(val, rule.Prefix) {
-			return rule.Hint
+		if rule.Prefixes != "" {
+			matched := false
+			for _, prefix := range strings.Split(rule.Prefixes, ",") {
+				prefix = strings.TrimSpace(prefix)
+				if prefix != "" && strings.HasPrefix(val, prefix) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return rule.Hint
+			}
 		}
 	}
 	return ""

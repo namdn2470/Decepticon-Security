@@ -194,6 +194,37 @@ from litellm.utils import custom_llm_setup  # noqa: E402
 
 custom_llm_setup()
 
+# ── Gemini context caching ───────────────────────────────────────────
+# Decepticon tags its static system blocks with the Anthropic prompt-cache
+# marker (``cache_control: {"type": "ephemeral"}``) so the engagement
+# context + skills catalog is billed once per engagement instead of once per
+# turn. LiteLLM turns that same marker into an explicit Gemini
+# ``cachedContent`` resource, which the Google API rejects on the free tier:
+#
+#   TotalCachedContentStorageTokensPerModelFreeTier limit exceeded for
+#   model gemini-3.8-flash: limit=0, requested=17866
+#
+# The Gemini free tier grants zero cached-content storage, so every run
+# 429s on the first model call and the agent never answers. Anthropic-style
+# implicit caching needs no such resource, and Gemini also caches implicitly
+# when the request is large enough — so disabling the explicit transform
+# keeps the intent (cheaper repeat turns) and removes the hard failure.
+#
+# Providers with a real cached-content quota (Anthropic, Vertex AI) are
+# unaffected: this toggle only drops the Gemini/AI-Studio transform.
+if os.environ.get("DECEPTICON_DISABLE_GEMINI_CONTEXT_CACHING", "1").strip().lower() not in {
+    "0",
+    "false",
+    "no",
+    "off",
+}:
+    litellm.disable_anthropic_gemini_context_caching_transform = True
+    print(
+        "[decepticon] gemini context caching transform disabled "
+        "(free tier has no cached-content quota)",
+        flush=True,
+    )
+
 
 print(
     "[decepticon] auth dispatcher (claude_code, codex_chatgpt) + "

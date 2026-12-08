@@ -11,7 +11,15 @@
 #   make dev          Backend hot-reload (compose watch) — daily dev loop
 #   make help         List all targets
 
-COMPOSE       := docker compose
+COMPOSE       = docker compose -p $(COMPOSE_PROJECT)
+# The launcher pins the Compose project explicitly (see
+# clients/launcher/internal/infracontrol/paths.go:ComposeProjectName) so the
+# launcher, the opscontrol daemon and the container_name fields agree. The
+# Makefile must use the SAME project or `docker compose ps/exec/logs` look at
+# an empty project while the real containers run under another one.
+# DECEPTICON_COMPOSE_PROJECT wins, then DECEPTICON_STACK_NAME, then the
+# plain "decepticon" default.
+COMPOSE_PROJECT ?= $(shell project="$${DECEPTICON_COMPOSE_PROJECT:-}"; stack="$${DECEPTICON_STACK_NAME:-}"; if [ -z "$$project" ]; then if [ -n "$$stack" ]; then project="decepticon-$$stack"; else project="decepticon"; fi; fi; printf '%s' "$$project")
 # Dev override is now opt-in via an explicit ``-f`` chain — the file was
 # renamed from ``docker-compose.override.yml`` to ``docker-compose.dev.yml``
 # so it no longer auto-merges into every ``docker compose`` invocation.
@@ -352,10 +360,14 @@ logs:
 	$(COMPOSE) logs -f $(or $(SVC),langgraph)
 
 ## Health checks: KG backend + Neo4j (parity with `decepticon health`).
+## The Neo4j password is read from the container's own NEO4J_AUTH (the value
+## compose actually started Neo4j with) — `docker compose exec` does not
+## inherit the host .env, so a host-side NEO4J_PASSWORD default would fail
+## against an onboarded stack whose password was generated at setup time.
 health:
 	@$(COMPOSE) exec -T langgraph python -m decepticon.tools.research.health >/dev/null 2>&1 \
 		&& echo "kg:    OK" || (echo "kg:    FAIL" && exit 1)
-	@$(COMPOSE) exec -T neo4j cypher-shell -u neo4j -p "$${NEO4J_PASSWORD:-decepticon-graph}" "RETURN 1 AS ok;" >/dev/null 2>&1 \
+	@$(COMPOSE) exec -T neo4j sh -c 'pw="$${NEO4J_AUTH#neo4j/}"; cypher-shell -u neo4j -p "$$pw" "RETURN 1 AS ok;"' >/dev/null 2>&1 \
 		&& echo "neo4j: OK" || (echo "neo4j: FAIL" && exit 1)
 
 ## Full teardown: containers + volumes + .dogfood/. Destructive — also

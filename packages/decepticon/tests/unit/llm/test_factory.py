@@ -76,6 +76,12 @@ class TestIsRealKey:
         google_key = "AIzaSyDeadBeefDeadBeefDeadBeefDeadBeef0"
         assert _is_real_key(google_key, AuthMethod.GOOGLE_API) is True
 
+    def test_accepts_google_authorization_key_prefix(self) -> None:
+        # Google moved AI Studio to authorization keys ("AQ.Ab…") in May 2026.
+        # A valid Gemini credential must not look unconfigured.
+        auth_key = "AQ.Ab8RN6ImDFkXk3wPqR7tYuIoP4sWdFgHjKlZxCvBnM2"
+        assert _is_real_key(auth_key, AuthMethod.GOOGLE_API) is True
+
 
 class TestOAuthCredentialsPresent:
     """OAuth detection requires the credential file alongside the boolean.

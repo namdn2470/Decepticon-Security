@@ -1077,7 +1077,14 @@ router_settings:
         - gemini/gemini-2.5-flash
     - gemini/gemini-2.5-flash:
         - gemini/gemini-2.5-flash-lite
+    # Gemini 3.x flash models sit behind capacity limits on the Google API:
+    # a 503 "high demand" on the tier model must degrade to an available
+    # sibling instead of failing the run with "No fallback model group found".
+    - gemini/gemini-3.8-flash:
+        - gemini/gemini-3.5-flash
     - gemini/gemini-3.5-flash:
+        - gemini/gemini-3.1-flash-lite
+    - gemini/gemini-3.5-flash-lite:
         - gemini/gemini-3.1-flash-lite
     - minimax/MiniMax-M3:
         - minimax/MiniMax-M2.7-highspeed
