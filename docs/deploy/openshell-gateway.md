@@ -93,18 +93,35 @@ upstream convention.
 ## How it is wired (topology)
 
 ```
-langgraph (bridge) ──host.docker.internal / host.containers.internal:8080──▶ openshell-gateway (network_mode: host)
-                                                                               │  compute_driver = docker|podman
-                                                                               ▼  (user) docker.sock / podman.sock
-                                                                             sandbox + supervisor containers
+langgraph (bridge) ──172.17.0.1:8080──▶ openshell-hostfwd (network_mode: host)
+                                                          │ socat forwarder
+                                                          ▼
+                                            openshell-gateway (network_mode: host)
+                                                        bind 127.0.0.1:8080
+                                                        │  compute_driver = docker|podman
+                                                        ▼  (user) docker.sock / podman.sock
+                                                      sandbox + supervisor containers
 supervisor (host-net) ──127.0.0.1:8080──▶ openshell-gateway   (callback)
 ```
 
 - The gateway runs `network_mode: host` because the compute driver forces the
   sandbox supervisor onto host networking and dials the gateway at
   `127.0.0.1:8080`; the gateway must share that loopback.
-- `langgraph` is a bridge container and reaches the host-net gateway via
-  `host.docker.internal` (Docker) / `host.containers.internal` (Podman). The SDK
+- **The gateway binds `127.0.0.1`, not `0.0.0.0`.** A host-net service bypasses
+  compose's `ports:` publishing, so the "every published port binds to
+  127.0.0.1" invariant in `tests/test_compose_network_isolation.py` cannot see
+  it — a wildcard bind here silently exposes the gateway's plaintext,
+  unauthenticated user API to every host on the LAN. Note that the gateway's
+  CLI flags and `OPENSHELL_*` env vars take precedence over the TOML
+  `bind_address`, and the image's default entrypoint passes
+  `--bind-address 0.0.0.0` — so the compose service sets
+  `OPENSHELL_BIND_ADDRESS=127.0.0.1` explicitly, and editing the TOML alone
+  does not change the effective bind.
+- `langgraph` is a bridge container and cannot dial the host's `127.0.0.1`; it
+  reaches the host through the docker0 bridge address (`172.17.0.1`). The
+  `openshell-hostfwd` sidecar binds that bridge address and forwards to the
+  gateway's loopback listener. A bridge address is not routable from the LAN,
+  so the LAN stays excluded while bridge containers keep working. The SDK
   `SandboxClient` takes `host:port` (no scheme) and runs plaintext while the
   gateway has `disable_tls`.
 - **Data dir is bind-mounted at the same absolute path on host and container.**
@@ -118,9 +135,12 @@ supervisor (host-net) ──127.0.0.1:8080──▶ openshell-gateway   (callbac
 
 - `disable_tls = true` + `allow_unauthenticated_users = true` is a **local,
   single-owner dev** posture (matches upstream's compose default). The gateway
-  binds `0.0.0.0` on the host network so the bridge-side `langgraph` can reach
-  it — keep the host firewalled. For any shared/remote deployment, enable mTLS
-  and lock the bind down.
+  binds `127.0.0.1` on the host network and is reachable from bridge
+  containers only through the `openshell-hostfwd` sidecar on the docker0
+  bridge address, so the LAN cannot reach it. That containment is the
+  mitigation for the plaintext/unauthenticated posture: the exposure stays on
+  the local host and its own bridge networks. For any shared/remote
+  deployment, enable mTLS as well.
 - The OpenShell policy (compiled from the RoE) governs the **inside** of the
   sandbox (network scope, filesystem, landlock). The engine choice governs the
   **outside** (who owns the daemon/socket). They are independent; rootless/Podman

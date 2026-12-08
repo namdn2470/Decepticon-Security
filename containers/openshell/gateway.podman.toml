@@ -13,8 +13,24 @@
 # Networking: the compose service runs with network_mode: host and
 # userns_mode: keep-id. The podman driver auto-detects the loopback callback
 # endpoint on Linux, so the supervisor reaches the gateway at 127.0.0.1:8080;
-# the control plane (langgraph, a bridge container) reaches it via
-# host.containers.internal:8080 (no --disable-host-loopback change required).
+# the control plane (langgraph, a bridge container) reaches it through the
+# `openshell-hostfwd` sidecar, which forwards the podman bridge address to
+# this loopback listener — a bridge container cannot dial 127.0.0.1 on the
+# host, but it can dial the bridge address.
+#
+# Bind 127.0.0.1, NOT 0.0.0.0. A host-net service bypasses compose's
+# `ports:` publishing entirely, so the "every published port binds to
+# 127.0.0.1" invariant in tests/test_compose_network_isolation.py cannot
+# see it: binding 0.0.0.0 here silently exposed the gateway (and its
+# plaintext, unauthenticated user API) to every host on the LAN. Loopback
+# binding closes that path at the source instead of relying on a host
+# firewall being present.
+#
+# NOTE: the gateway's CLI flags and OPENSHELL_* environment variables take
+# precedence over these file values. The image's default entrypoint passes
+# `--bind-address 0.0.0.0`, so the compose service must set
+# OPENSHELL_BIND_ADDRESS explicitly (see docker-compose.yml) — editing this
+# file alone does NOT change the effective bind address.
 #
 # TEMPLATE: `@DATA@` is replaced by `make openshell-up ENGINE=podman` with the
 # user-writable data dir ($OPENSHELL_DATA_DIR, default ~/.decepticon/openshell)
@@ -27,8 +43,8 @@
 version = 2
 
 [openshell.gateway]
-bind_address        = "0.0.0.0:8080"
-health_bind_address = "0.0.0.0:8081"
+bind_address        = "127.0.0.1:8080"
+health_bind_address = "127.0.0.1:8081"
 log_level           = "info"
 compute_driver      = "podman"
 disable_tls         = true

@@ -186,11 +186,11 @@ ifeq ($(ENGINE),podman)
 	OPENSHELL_GATEWAY_USER="$$(id -u):$$(id -g)" \
 	OPENSHELL_GATEWAY_USERNS="keep-id" \
 	OPENSHELL_DATA_DIR="$$data" \
-	DECEPTICON_OPENSHELL_ENDPOINT="host.containers.internal:8080" \
+	DECEPTICON_OPENSHELL_ENDPOINT="172.17.0.1:8080" \
 	$(COMPOSE) --profile openshell up -d
 else
 	@echo "[openshell] ENGINE=docker  (gateway holds the Docker socket — run the daemon rootless or use ENGINE=podman; see docs/deploy/openshell-gateway.md)"
-	DECEPTICON_OPENSHELL_ENDPOINT="host.docker.internal:8080" \
+	DECEPTICON_OPENSHELL_ENDPOINT="172.17.0.1:8080" \
 	$(COMPOSE) --profile openshell up -d
 
 endif

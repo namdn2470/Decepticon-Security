@@ -340,12 +340,20 @@ services:
     # host networking is required: the compute driver pins the sandbox
     # supervisor to host-net and reaches the gateway at 127.0.0.1:8080, so the
     # gateway must share the host loopback. The control plane reaches it via
-    # host.docker.internal / host.containers.internal (see langgraph below).
+    # the `openshell-hostfwd` sidecar, which forwards the docker0 bridge
+    # address to the gateway's loopback listener (see langgraph below).
     network_mode: host
     user: "${OPENSHELL_GATEWAY_USER:-0}"
     userns_mode: "${OPENSHELL_GATEWAY_USERNS:-host}"
     environment:
       OPENSHELL_GATEWAY_CONFIG: /etc/openshell/gateway.toml
+      # The gateway's CLI flags and OPENSHELL_* env vars take precedence
+      # over the TOML `bind_address`, and the image's default entrypoint
+      # passes `--bind-address 0.0.0.0`. Set this explicitly so the gateway
+      # listens on loopback only. A host-net service bypasses compose's
+      # `ports:` publishing, so binding 0.0.0.0 here would expose the
+      # gateway's plaintext, unauthenticated user API to the whole LAN.
+      OPENSHELL_BIND_ADDRESS: "127.0.0.1"
       # DB URL cannot live in the TOML (upstream blocks it to keep credential
       # DSNs out of VCS); a plain SQLite path carries no secret.
       OPENSHELL_DB_URL: "sqlite:${OPENSHELL_DATA_DIR:-/var/lib/openshell}/gateway.db?mode=rwc"
@@ -367,6 +375,50 @@ services:
     profiles:
       - openshell
 
+  # Loopback→bridge forwarder for the OpenShell gateway.
+  #
+  # The gateway listens on 127.0.0.1:8080 only (see OPENSHELL_BIND_ADDRESS on
+  # `openshell-gateway`), so the LAN cannot reach it. But a bridge container
+  # (langgraph) cannot dial the host's 127.0.0.1 either — it sees the host
+  # through the docker0 bridge address, and only services bound to 0.0.0.0 or
+  # that bridge address are reachable from there.
+  #
+  # This sidecar closes that gap without re-opening the LAN path: it binds the
+  # docker0 bridge address (172.17.0.1) and forwards to the gateway's loopback
+  # listener. 172.17.0.1 is not routable from the LAN, so the exposure stays
+  # closed while bridge containers keep working.
+  openshell-hostfwd:
+    image: alpine:3.20
+    container_name: decepticon${DECEPTICON_STACK_NAME:+-${DECEPTICON_STACK_NAME}}-openshell-hostfwd
+    # host networking: the forwarder must bind the host's docker0 bridge
+    # address so the bridge-side langgraph can reach it.
+    network_mode: host
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        apk add --no-cache socat >/dev/null
+        # Wait for the gateway's loopback listener to come up before
+        # accepting connections, so the first bridge-side call does not hit
+        # a refused connection while the gateway is still starting.
+        until socat -u OPEN:/dev/null TCP:127.0.0.1:8080,connect-timeout=1 2>/dev/null; do
+          echo "[hostfwd] waiting for gateway on 127.0.0.1:8080..." >&2
+          sleep 2
+        done
+        echo "[hostfwd] forwarding $${OPENSHELL_FWD_BIND_IP}:8080 -> 127.0.0.1:8080" >&2
+        exec socat "TCP-LISTEN:8080,bind=$${OPENSHELL_FWD_BIND_IP},fork,reuseaddr" TCP:127.0.0.1:8080
+    environment:
+      # The host's docker0 bridge address. A bridge container reaches the
+      # host through this address; it is not routable from the LAN.
+      OPENSHELL_FWD_BIND_IP: "${OPENSHELL_FWD_BIND_IP:-172.17.0.1}"
+    depends_on:
+      openshell-gateway:
+        condition: service_started
+    restart: unless-stopped
+    logging: *default-logging
+    profiles:
+      - openshell
 
   rea-mcp:
     build:
@@ -446,9 +498,9 @@ services:
       # SandboxClient takes host:port and runs plaintext when the gateway has
       # disable_tls). Empty by default so a stack without the `openshell`
       # profile falls back to the graceful unbound resolver instead of dialling
-      # a missing gateway. With `--profile openshell`, point it at the host-net
-      # gateway — host.docker.internal:8080 works for both engines (Podman
-      # aliases host.docker.internal). `make openshell-up` sets it.
+      # a missing gateway. With `--profile openshell`, point it at the
+      # `openshell-hostfwd` sidecar, which forwards the docker0 bridge address
+      # to the gateway's loopback listener. `make openshell-up` sets it.
       - DECEPTICON_OPENSHELL_ENDPOINT=${DECEPTICON_OPENSHELL_ENDPOINT:-}
       # Engagement browser provider run inside the sandbox by the agent
       # browser_* tools (docs/design/browser-providers.md). `none` removes

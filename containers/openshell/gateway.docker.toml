@@ -13,17 +13,31 @@
 # Networking: the compose service runs with network_mode: host so the docker
 # driver's host-networked supervisor can reach the gateway at 127.0.0.1:8080
 # (the supervisor callback is hardcoded to host loopback). The control plane
-# (langgraph, a bridge container) reaches it via host.docker.internal:8080.
-# Bind 0.0.0.0 so both the host-loopback supervisor and the bridge-side
-# langgraph can connect; keep the host firewalled (local-dev posture, same as
-# the upstream disable_tls default). Production: enable mTLS and restrict.
+# (langgraph, a bridge container) reaches it through the
+# `openshell-hostfwd` sidecar, which forwards the docker0 bridge address
+# (172.17.0.1) to this loopback listener — a bridge container cannot dial
+# 127.0.0.1 on the host, but it can dial the docker0 address.
+#
+# Bind 127.0.0.1, NOT 0.0.0.0. A host-net service bypasses compose's
+# `ports:` publishing entirely, so the "every published port binds to
+# 127.0.0.1" invariant in tests/test_compose_network_isolation.py cannot
+# see it: binding 0.0.0.0 here silently exposed the gateway (and its
+# plaintext, unauthenticated user API) to every host on the LAN. Loopback
+# binding closes that path at the source instead of relying on a host
+# firewall being present.
+#
+# NOTE: the gateway's CLI flags and OPENSHELL_* environment variables take
+# precedence over these file values. The image's default entrypoint passes
+# `--bind-address 0.0.0.0`, so the compose service must set
+# OPENSHELL_BIND_ADDRESS explicitly (see docker-compose.yml) — editing this
+# file alone does NOT change the effective bind address.
 
 [openshell]
 version = 2
 
 [openshell.gateway]
-bind_address        = "0.0.0.0:8080"
-health_bind_address = "0.0.0.0:8081"
+bind_address        = "127.0.0.1:8080"
+health_bind_address = "127.0.0.1:8081"
 log_level           = "info"
 compute_driver      = "docker"
 disable_tls         = true

@@ -43,6 +43,15 @@ Invariants
    below, which is what we want — silent additions are how an
    isolation boundary erodes.
 
+6. **Host-networked services do not bind a wildcard address.**
+   ``network_mode: host`` bypasses compose's ``ports:`` publishing,
+   so invariant 4 cannot see it — the service never appears in
+   ``ports:`` even though its sockets land on the host's network
+   stack. A host-net service that binds ``0.0.0.0`` is therefore
+   exposed to the LAN with nothing to catch it. The OpenShell
+   gateway binds ``127.0.0.1`` and is reached from bridge
+   containers through the ``openshell-hostfwd`` sidecar.
+
 If you are extending the compose file and one of these assertions
 fires, the message points at the invariant being violated and what to
 update. **Do not** weaken the test to make a change land; either fix
@@ -112,9 +121,19 @@ DOCKER_SOCKET_SERVICES: frozenset[str] = frozenset(
 # (verified on a real host). The control plane reaches it via
 # ``host.docker.internal`` / ``host.containers.internal`` instead. See
 # docs/design/2026-11-13-openshell-gateway-in-compose.md.
+#
+# ``openshell-hostfwd`` is host-net for the same underlying reason: it binds
+# the host's docker0 bridge address (172.17.0.1) so the bridge-side
+# langgraph container can reach the gateway's loopback listener. A bridge
+# container cannot dial the host's 127.0.0.1, and it can only reach host
+# services bound to 0.0.0.0 or to a bridge address. Binding the forwarder to
+# the bridge address (rather than a wildcard) is what keeps the LAN
+# excluded — a bridge address is not routable off-host. It runs no agent
+# code and holds no socket mount, so it is not an escape surface.
 HOST_NETWORK_SERVICES: frozenset[str] = frozenset(
     {
         "openshell-gateway",
+        "openshell-hostfwd",
     }
 )
 
@@ -341,6 +360,118 @@ def test_published_ports_bind_to_loopback():
         + "\n  ".join(violations)
         + "\n\nFix: prefix the port mapping with '127.0.0.1:' "
         '(e.g. "127.0.0.1:${PORT:-X}:X").'
+    )
+
+
+def test_host_network_services_do_not_bind_wildcard():
+    """A ``network_mode: host`` service must not listen on 0.0.0.0.
+
+    ``network_mode: host`` bypasses compose's ``ports:`` publishing
+    entirely — the container's own sockets land directly on the host's
+    network stack. That makes ``test_published_ports_bind_to_loopback``
+    blind to it: the service never appears in ``ports:``, so the
+    loopback invariant has nothing to check, yet every socket the
+    process opens is exposed to the LAN.
+
+    This is not hypothetical. The OpenShell gateway ran with
+    ``bind_address = "0.0.0.0:8080"`` and the image entrypoint's
+    ``--bind-address 0.0.0.0`` overrode the TOML anyway, publishing a
+    plaintext, unauthenticated user API (and its health endpoint) to
+    every host on the network.
+
+    The gateway is the only host-net service, so the check below is
+    targeted at it: its bind address must be loopback. The
+    ``openshell-hostfwd`` sidecar is also host-net, but it binds the
+    docker0 bridge address (172.17.0.1) rather than a wildcard — a
+    bridge address is not routable from the LAN.
+    """
+    services = _rendered_compose()["services"]
+    violations: list[str] = []
+
+    for name, svc in services.items():
+        if svc.get("network_mode") != "host":
+            continue
+
+        # The gateway's bind address comes from OPENSHELL_BIND_ADDRESS
+        # (CLI flags and OPENSHELL_* env vars take precedence over the
+        # TOML `bind_address`, so the env var is the authoritative
+        # source for the effective bind).
+        #
+        # The env var must be PRESENT, not merely non-wildcard when
+        # present: the image's default entrypoint passes
+        # `--bind-address 0.0.0.0`, and the upstream CLI default is
+        # 127.0.0.1 only when no flag and no env var is set. Dropping
+        # the env var here would leave the gateway on the image's
+        # wildcard default with nothing in the compose file to catch
+        # it.
+        bind_env = (svc.get("environment") or {}).get("OPENSHELL_BIND_ADDRESS")
+        if name == "openshell-gateway":
+            if bind_env is None:
+                violations.append(
+                    f"{name}: OPENSHELL_BIND_ADDRESS is unset — the gateway "
+                    "would fall back to the image's --bind-address 0.0.0.0 "
+                    "default (host-net service exposed to the LAN)"
+                )
+            elif bind_env not in ("127.0.0.1", "::1"):
+                violations.append(
+                    f"{name}: OPENSHELL_BIND_ADDRESS={bind_env!r} (host-net "
+                    "service exposed to the LAN)"
+                )
+        elif name == "openshell-hostfwd":
+            # The forwarder binds a docker bridge address, not a wildcard.
+            # A bridge address is not routable off-host, so it does not
+            # widen the exposure; a wildcard here WOULD.
+            fwd_ip = (svc.get("environment") or {}).get("OPENSHELL_FWD_BIND_IP")
+            if fwd_ip is None:
+                violations.append(
+                    f"{name}: OPENSHELL_FWD_BIND_IP is unset — the forwarder "
+                    "would bind a wildcard and be reachable from the LAN"
+                )
+            elif fwd_ip == "0.0.0.0" or fwd_ip == "::":
+                violations.append(
+                    f"{name}: OPENSHELL_FWD_BIND_IP={fwd_ip!r} is a wildcard "
+                    "bind (reachable from the LAN)"
+                )
+
+    assert not violations, (
+        "host-networked services exposing a wildcard bind:\n  "
+        + "\n  ".join(violations)
+        + "\n\nFix: bind the service to 127.0.0.1 and reach it from bridge "
+        "containers through the openshell-hostfwd sidecar, which forwards the "
+        "docker0 bridge address to the loopback listener."
+    )
+
+
+def test_openshell_gateway_config_binds_loopback():
+    """The shipped gateway TOML must not bind 0.0.0.0.
+
+    Defense in depth for the effective-bind invariant above: the TOML
+    is the operator's reference for what the gateway is *supposed* to
+    do, and the compose env var is what actually takes effect. Both
+    must agree, or a future edit that drops the env var silently
+    re-opens the LAN exposure.
+    """
+    tomls = [
+        REPO_ROOT / "containers" / "openshell" / "gateway.docker.toml",
+        REPO_ROOT / "containers" / "openshell" / "gateway.podman.toml",
+    ]
+    violations: list[str] = []
+    for path in tomls:
+        if not path.exists():
+            violations.append(f"{path.name}: file is missing")
+            continue
+        text = path.read_text(encoding="utf-8")
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                continue
+            if "0.0.0.0" in stripped:
+                violations.append(f"{path.name}: {stripped!r}")
+    assert not violations, (
+        "gateway config binds a wildcard address:\n  "
+        + "\n  ".join(violations)
+        + "\n\nFix: use 127.0.0.1 for both bind_address and "
+        "health_bind_address."
     )
 
 
